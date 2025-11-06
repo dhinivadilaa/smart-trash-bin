@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SIBAPINCA - Sistem Tempat Sampah Pintar dan Pencacah Otomatis</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+
+<body class="bg-gray-100 min-h-screen flex flex-col">
+  <header class="bg-green-600 text-white p-4 text-center text-2xl font-bold shadow">
+   Sistem Tempat Sampah Pintar dan Pencacah Otomatis
+  </header>
+
+  <main class="flex-1 p-6 grid grid-cols-1 md:grid-cols-3 gap-6">
+    <!-- Panel Kapasitas -->
+    <div class="bg-white shadow rounded-2xl p-6 text-center">
+      <h2 class="text-xl font-semibold mb-4">Kapasitas Sampah</h2>
+      <div class="relative h-40 w-40 mx-auto">
+        <div id="capacityCircle"
+             class="absolute inset-0 rounded-full border-8 border-gray-300 flex items-center justify-center text-3xl font-bold text-gray-700">
+          0%
+        </div>
+      </div>
+      <p id="capacityStatus" class="mt-4 text-lg text-gray-600">Status: Normal</p>
+    </div>
+
+    <!-- Panel Gas -->
+    <div class="bg-white shadow rounded-2xl p-6 text-center">
+      <h2 class="text-xl font-semibold mb-4">Sensor Gas</h2>
+      <!-- 🆕 Gauge untuk kadar gas -->
+      <canvas id="gasGauge" width="150" height="150" class="mx-auto mb-4"></canvas>
+
+      <div id="gasLevel" class="text-5xl font-bold text-green-600">0</div>
+      <p id="gasStatus" class="text-lg text-gray-600">Kualitas Udara Aman</p>
+
+      <!-- 🆕 Status buzzer -->
+      <div class="mt-4">
+        <p class="text-md font-semibold">Status Buzzer:</p>
+        <div id="buzzerStatus" class="text-lg font-bold text-gray-500">OFF</div>
+      </div>
+    </div>
+
+    <!-- Panel Shredder -->
+    <div class="bg-white shadow rounded-2xl p-6 text-center">
+      <h2 class="text-xl font-semibold mb-4">Mesin Pencacah</h2>
+      <div id="shredderStatus" class="text-3xl font-bold text-gray-500">OFF</div>
+      <button id="toggleShredderBtn"
+              class="mt-4 bg-green-600 hover:bg-green-700 text-white px-5 py-2 rounded-lg shadow">
+        Nyalakan Mesin
+      </button>
+    </div>
+
+    <!-- Grafik -->
+    <div class="bg-white shadow rounded-2xl p-6 md:col-span-2">
+      <h2 class="text-xl font-semibold mb-4">Grafik Kapasitas Sampah (%)</h2>
+      <canvas id="capacityChart" height="100"></canvas>
+    </div>
+
+    <!-- Notifikasi -->
+    <div class="bg-white shadow rounded-2xl p-6 md:col-span-3">
+      <h2 class="text-xl font-semibold mb-4">Riwayat Notifikasi</h2>
+      <ul id="notificationList" class="space-y-2 text-gray-700 text-sm"></ul>
+    </div>
+  </main>
+
+  <footer class="bg-green-600 text-white text-center p-3 text-sm">
+    © 2025 SIBAPINCA — Sistem Tempat Sampah Pintar dan Pencacah Otomatis
+  </footer>
+
+  <script>
+    // --- Variabel utama ---
+    let currentCapacity = 0;
+    let currentGasLevel = 0;
+    let isShredding = false;
+    let isFull = false;
+    let shredderTimeoutId = null;
+    let buzzerOn = false; // 🆕 Status buzzer
+
+    const GAS_MAX = 100;
+    const FULL_THRESHOLD = 90;
+    const DANGER_GAS_LEVEL = 70;
+
+    const capacityCircle = document.getElementById("capacityCircle");
+    const capacityStatus = document.getElementById("capacityStatus");
+    const gasLevel = document.getElementById("gasLevel");
+    const gasStatus = document.getElementById("gasStatus");
+    const shredderStatus = document.getElementById("shredderStatus");
+    const toggleShredderBtn = document.getElementById("toggleShredderBtn");
+    const notificationList = document.getElementById("notificationList");
+    const buzzerStatus = document.getElementById("buzzerStatus"); // 🆕
+
+    // --- Chart.js setup (kapasitas) ---
+    const ctx = document.getElementById("capacityChart").getContext("2d");
+    const capacityHistory = [];
+    const chart = new Chart(ctx, {
+      type: "line",
+      data: {
+        labels: [],
+        datasets: [{
+          label: "Kapasitas Sampah (%)",
+          data: [],
+          borderColor: "green",
+          tension: 0.3,
+          fill: true,
+          backgroundColor: "rgba(34,197,94,0.2)",
+        }],
+      },
+      options: {
+        scales: { y: { min: 0, max: 100 } },
+      },
+    });
+
+    // --- Gauge untuk Gas (Chart.js) 🆕 ---
+    const gasCtx = document.getElementById("gasGauge").getContext("2d");
+    const gasGauge = new Chart(gasCtx, {
+      type: "doughnut",
+      data: {
+        labels: ["Gas", "Sisa"],
+        datasets: [{
+          data: [0, 100],
+          backgroundColor: ["#22c55e", "#e5e7eb"], // hijau & abu
+          borderWidth: 0,
+        }]
+      },
+      options: {
+        rotation: -90,
+        circumference: 180,
+        cutout: "75%",
+        plugins: { legend: { display: false } }
+      }
+    });
+
+    // --- Fungsi utilitas ---
+    function addNotification(type, message) {
+      const li = document.createElement("li");
+      li.innerHTML = `<strong>[${new Date().toLocaleTimeString()}]</strong> <span class="text-${type === 'Warning' ? 'red' : 'green'}-600">${message}</span>`;
+      notificationList.prepend(li);
+    }
+
+    function updateChart() {
+      const now = new Date().toLocaleTimeString();
+      capacityHistory.push(currentCapacity);
+      chart.data.labels.push(now);
+      chart.data.datasets[0].data.push(currentCapacity);
+
+      if (chart.data.labels.length > 10) {
+        chart.data.labels.shift();
+        chart.data.datasets[0].data.shift();
+      }
+
+      chart.update();
+    }
+
+    function updateDashboardUI() {
+      capacityCircle.textContent = `${currentCapacity}%`;
+
+      if (currentCapacity >= FULL_THRESHOLD) {
+        capacityCircle.style.borderColor = "red";
+        capacityStatus.textContent = "Status: Penuh!";
+        capacityStatus.className = "mt-4 text-lg text-red-600";
+      } else {
+        capacityCircle.style.borderColor = "green";
+        capacityStatus.textContent = "Status: Normal";
+        capacityStatus.className = "mt-4 text-lg text-gray-600";
+      }
+
+      shredderStatus.textContent = isShredding ? "ON" : "OFF";
+      shredderStatus.className = `text-3xl font-bold ${isShredding ? 'text-green-600' : 'text-gray-500'}`;
+      toggleShredderBtn.textContent = isShredding ? "Matikan Mesin" : "Nyalakan Mesin";
+
+      // 🆕 Update status buzzer
+      buzzerStatus.textContent = buzzerOn ? "ON (Berbunyi)" : "OFF";
+      buzzerStatus.className = buzzerOn
+        ? "text-lg font-bold text-red-600 animate-pulse"
+        : "text-lg font-bold text-gray-500";
+    }
+
+    function updateGasGauge() {
+      gasLevel.textContent = currentGasLevel;
+
+      // update gauge visual
+      gasGauge.data.datasets[0].data = [currentGasLevel, GAS_MAX - currentGasLevel];
+      gasGauge.data.datasets[0].backgroundColor = [
+        currentGasLevel > DANGER_GAS_LEVEL ? "#dc2626" : "#22c55e",
+        "#e5e7eb",
+      ];
+      gasGauge.update();
+
+      if (currentGasLevel > DANGER_GAS_LEVEL) {
+        gasLevel.className = "text-5xl font-bold text-red-600";
+        gasStatus.textContent = "Kualitas Udara Buruk!";
+        gasStatus.className = "text-lg text-red-600";
+        buzzerOn = true; // 🆕 aktifkan buzzer
+        addNotification("Warning", "Kadar gas tinggi terdeteksi!");
+      } else {
+        gasLevel.className = "text-5xl font-bold text-green-600";
+        gasStatus.textContent = "Kualitas Udara Aman";
+        gasStatus.className = "text-lg text-gray-600";
+        buzzerOn = false; // 🆕 matikan buzzer
+      }
+
+      updateDashboardUI();
+    }
+
+    // --- Logika Kapasitas & Otomasi ---
+    function checkCapacityAndAct() {
+      if (currentCapacity >= FULL_THRESHOLD && !isShredding) {
+        isFull = true;
+        addNotification("Warning", "Tempat sampah penuh! Mesin pencacah diaktifkan otomatis.");
+        startShredder();
+      }
+      updateDashboardUI();
+    }
+
+    function startShredder() {
+      if (isShredding) return;
+      isShredding = true;
+      addNotification("Normal", "Mesin pencacah dinyalakan.");
+      updateDashboardUI();
+
+      shredderTimeoutId = setInterval(() => {
+        currentCapacity -= Math.floor(Math.random() * 5) + 5;
+        if (currentCapacity <= 20) currentCapacity = 20;
+
+        updateChart();
+        updateDashboardUI();
+
+        if (currentCapacity < FULL_THRESHOLD) {
+          clearInterval(shredderTimeoutId);
+          shredderTimeoutId = null;
+          stopShredder();
+        }
+      }, 2000);
+    }
+
+    function stopShredder() {
+      if (!isShredding) return;
+      isShredding = false;
+      isFull = false;
+      addNotification("Normal", `Pencacahan selesai. Kapasitas kini ${currentCapacity}%. Mesin dimatikan otomatis.`);
+      updateDashboardUI();
+    }
+
+    toggleShredderBtn.addEventListener("click", () => {
+      if (isShredding) stopShredder();
+      else startShredder();
+    });
+
+    // --- Simulasi data sensor ---
+    setInterval(() => {
+      if (!isShredding) {
+        currentCapacity += Math.floor(Math.random() * 5);
+        if (currentCapacity > 100) currentCapacity = 100;
+      }
+
+      const randomChange = Math.floor(Math.random() * 15) - 7;
+      currentGasLevel = Math.max(0, Math.min(GAS_MAX, currentGasLevel + randomChange));
+
+      updateGasGauge();
+      checkCapacityAndAct();
+    }, 3000);
+
+    // Inisialisasi awal
+    updateChart();
+    updateDashboardUI();
+    updateGasGauge();
+  </script>
+</body>
+</html>
